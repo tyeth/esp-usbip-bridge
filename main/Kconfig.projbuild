@@ -466,33 +466,56 @@ menu "Virtual Logic Capture Configuration"
 
     config USBIP_VIRTUAL_LOGIC_ANALYZER
         bool "Enable virtual logic analyzer"
+        depends on IDF_TARGET_ESP32P4 || IDF_TARGET_ESP32S31
         default y
         help
-            Expose a virtual USB device that streams logic-capture data
-            via Perfetto trace format over a CDC-ACM interface.
+            Expose a virtual USB device (CAFE:4001, "ESP Perfetto Logic
+            Analyzer") that answers SUMP and streams logic-capture data in
+            Perfetto trace format over a CDC-ACM interface.  Captures with
+            the PARLIO RX unit, so only targets that have one (ESP32-P4,
+            ESP32-S31; main/idf_component.yml pulls the components in on
+            the same targets).
 
     config LOGIC_CAPTURE_SAMPLE_RATE_HZ
         int "Sample rate (Hz)"
         default 1000000
         depends on USBIP_VIRTUAL_LOGIC_ANALYZER
 
+    config LOGIC_CAPTURE_MAX_SAMPLE_RATE_HZ
+        int "Maximum sample rate (Hz)"
+        default 80000000
+        depends on USBIP_VIRTUAL_LOGIC_ANALYZER
+        help
+            The rate the SUMP metadata advertises (key 0x23) and the base of
+            the SUMP divider: a capture runs at this / (divider + 1).  Also
+            GET /api/capabilities features.logic_analyzer.max_rate_hz.
+            PARLIO's source clock is 160 MHz on both targets; this is the
+            fastest rate a capture can sustain into memory.
+
+    # Default channel pins.  ESP32-S31-Function-CoreBoard-1: J2 header pins
+    # IO38/39/40/42 (the P4 defaults, GPIO10-13, are RGMII TX on that board).
+    # A host can remap any channel per capture (SUMP command 0x83).
     config LOGIC_CAPTURE_GPIO_D0
         int "Channel 0 GPIO"
+        default 38 if USBIP_BOARD_ESPRESSIF_ESP32S31_FUNCTION_COREBOARD_1
         default 10
         depends on USBIP_VIRTUAL_LOGIC_ANALYZER
 
     config LOGIC_CAPTURE_GPIO_D1
         int "Channel 1 GPIO"
+        default 39 if USBIP_BOARD_ESPRESSIF_ESP32S31_FUNCTION_COREBOARD_1
         default 11
         depends on USBIP_VIRTUAL_LOGIC_ANALYZER
 
     config LOGIC_CAPTURE_GPIO_D2
         int "Channel 2 GPIO"
+        default 40 if USBIP_BOARD_ESPRESSIF_ESP32S31_FUNCTION_COREBOARD_1
         default 12
         depends on USBIP_VIRTUAL_LOGIC_ANALYZER
 
     config LOGIC_CAPTURE_GPIO_D3
         int "Channel 3 GPIO"
+        default 42 if USBIP_BOARD_ESPRESSIF_ESP32S31_FUNCTION_COREBOARD_1
         default 13
         depends on USBIP_VIRTUAL_LOGIC_ANALYZER
 

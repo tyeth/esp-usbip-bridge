@@ -1,10 +1,12 @@
 #include "virtual_perfetto_logic.h"
 
+#include <stdio.h>
 #include <string.h>
 #include "esp_log.h"
 #include "esp_heap_caps.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/stream_buffer.h"
+#include "cJSON.h"
 
 #include "virtual_device.h"
 #include "virtual_cdc.h"
@@ -110,6 +112,20 @@ _Static_assert(sizeof(s_config_desc) == 67, "config descriptor size mismatch");
 static sump_io_t s_io;
 static virtual_cdc_ctx_t s_cdc_ctx;
 static virtual_device_t s_vdev;
+static bool s_started;
+
+/* Boot-time channel pins, D0-D7 from Kconfig; D8-D15 unmapped. */
+static const int k_default_gpios[LOGIC_CAPTURE_MAX_CHANNELS] = {
+    CONFIG_LOGIC_CAPTURE_GPIO_D0,
+    CONFIG_LOGIC_CAPTURE_GPIO_D1,
+    CONFIG_LOGIC_CAPTURE_GPIO_D2,
+    CONFIG_LOGIC_CAPTURE_GPIO_D3,
+    CONFIG_LOGIC_CAPTURE_GPIO_D4,
+    CONFIG_LOGIC_CAPTURE_GPIO_D5,
+    CONFIG_LOGIC_CAPTURE_GPIO_D6,
+    CONFIG_LOGIC_CAPTURE_GPIO_D7,
+    -1, -1, -1, -1, -1, -1, -1, -1,
+};
 
 esp_err_t virtual_perfetto_logic_start(void)
 {
@@ -189,19 +205,6 @@ esp_err_t virtual_perfetto_logic_start(void)
         return err;
     }
 
-    /* Configure default logic capture pins. */
-    int data_gpios[LOGIC_CAPTURE_MAX_CHANNELS] = {
-        CONFIG_LOGIC_CAPTURE_GPIO_D0,
-        CONFIG_LOGIC_CAPTURE_GPIO_D1,
-        CONFIG_LOGIC_CAPTURE_GPIO_D2,
-        CONFIG_LOGIC_CAPTURE_GPIO_D3,
-        CONFIG_LOGIC_CAPTURE_GPIO_D4,
-        CONFIG_LOGIC_CAPTURE_GPIO_D5,
-        CONFIG_LOGIC_CAPTURE_GPIO_D6,
-        CONFIG_LOGIC_CAPTURE_GPIO_D7,
-        -1, -1, -1, -1, -1, -1, -1, -1,
-    };
-
     logic_capture_config_t capture_defaults = {
         .sample_rate_hz = CONFIG_LOGIC_CAPTURE_SAMPLE_RATE_HZ,
         .enable_gpio = CONFIG_LOGIC_CAPTURE_ENABLE_GPIO,
@@ -212,7 +215,7 @@ esp_err_t virtual_perfetto_logic_start(void)
 #endif
         .buf_size = 16 * 1024,
     };
-    memcpy(capture_defaults.data_gpio, data_gpios, sizeof(data_gpios));
+    memcpy(capture_defaults.data_gpio, k_default_gpios, sizeof(k_default_gpios));
 
     size_t free_psram = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
     ESP_LOGI(TAG, "Free PSRAM: %u bytes", (unsigned)free_psram);
@@ -220,7 +223,7 @@ esp_err_t virtual_perfetto_logic_start(void)
     sump_config_t sump_cfg = {
         .io = &s_io,
         .capture_defaults = capture_defaults,
-        .max_sample_rate_hz = 80000000,
+        .max_sample_rate_hz = CONFIG_LOGIC_CAPTURE_MAX_SAMPLE_RATE_HZ,
         .sample_memory_bytes = free_psram,
         .device_name = "esp-perfetto-logic",
         .task_stack_size = 32768,
@@ -233,6 +236,31 @@ esp_err_t virtual_perfetto_logic_start(void)
         return err;
     }
 
+    s_started = true;
     ESP_LOGI(TAG, "Virtual perfetto-logic device started on %s", s_vdev.desc.busid);
     return ESP_OK;
+}
+
+void virtual_perfetto_logic_describe(struct cJSON *features)
+{
+    if (!s_started || features == NULL) {
+        return;
+    }
+    cJSON *f = cJSON_AddObjectToObject(features, "logic_analyzer");
+    cJSON_AddNumberToObject(f, "version", 1);
+    cJSON_AddStringToObject(f, "protocol", "sump");
+    cJSON_AddNumberToObject(f, "max_rate_hz", CONFIG_LOGIC_CAPTURE_MAX_SAMPLE_RATE_HZ);
+    cJSON_AddNumberToObject(f, "channels", LOGIC_CAPTURE_MAX_CHANNELS);
+    cJSON *pins = cJSON_AddArrayToObject(f, "default_gpios");
+    int last = LOGIC_CAPTURE_MAX_CHANNELS - 1;
+    while (last > 0 && k_default_gpios[last] < 0) {
+        last--;
+    }
+    for (int i = 0; i <= last; i++) {
+        cJSON_AddItemToArray(pins, cJSON_CreateNumber(k_default_gpios[i]));
+    }
+    cJSON_AddStringToObject(f, "usbip_busid", s_vdev.desc.busid);
+    char vid_pid[10];
+    snprintf(vid_pid, sizeof(vid_pid), "%04x:%04x", s_vdev.desc.id_vendor, s_vdev.desc.id_product);
+    cJSON_AddStringToObject(f, "vid_pid", vid_pid);
 }

@@ -80,6 +80,8 @@ No auth needed (same rule as `/api/info`).  Response:
     "dut_fs":         {"version": 1, "filesystems": ["fat", "littlefs", "spiffs"]},
     "ota":            {"version": 1},
     "wifi_config":    {"version": 1},
+    "logic_analyzer": {"version": 1, "protocol": "sump", "max_rate_hz": 80000000, "channels": 16,
+                       "default_gpios": [38, 39, 40, 42], "usbip_busid": "2-1", "vid_pid": "cafe:4001"},
     "debug_ctrl":     {"version": 1}
   }
 }
@@ -97,6 +99,16 @@ The example values are .133's.  Rules:
   the rescue job table (`k_job_kinds[]` in `controller_api.c`).
 - `ota` is listed when the partition table has OTA slots; `wifi_config` when
   the build has the Wi-Fi station next to Ethernet (`CONFIG_USBIP_WIFI_STA`).
+- `logic_analyzer` is listed when the build has the virtual logic analyser
+  (`CONFIG_USBIP_VIRTUAL_LOGIC_ANALYZER`: ESP32-P4 and ESP32-S31, which have a
+  PARLIO RX unit) and it registered.  It is the esp-perfetto-logic SUMP device
+  a host attaches with usbip (`usbip_busid`, a CDC-ACM port `vid_pid`).
+  `max_rate_hz` is the SUMP divider base, the same number as SUMP metadata key
+  0x23: a capture runs at `max_rate_hz / (divider + 1)`.  `channels` is how
+  many channels a capture can map (SUMP 0x83 pin map); `default_gpios` are the
+  bridge GPIOs on D0, D1, ... at boot (-1 = unmapped).  The busid is the
+  order the virtual devices register in, so read it here rather than assume
+  `2-1` (with the virtual harness also built, the harness is `2-2`).
 - `fw.version` is the git describe part of the firmware version and
   `fw.build_time` the rest (`/api/info` `version` carries both); `board.profile`
   is the `scripts/build-board.sh` profile, `null` for none.

@@ -46,6 +46,9 @@
 #include "usbip_protocol.h"
 #include "virtual_device.h"
 #include "version_autogen.h"
+#if CONFIG_USBIP_VIRTUAL_LOGIC_ANALYZER
+#include "virtual_perfetto_logic.h"
+#endif
 #if CONFIG_USBIP_WIFI_STA
 #include "wifi_sta.h"
 #endif
@@ -2565,6 +2568,9 @@ static api_result_t core_capabilities(void)
     }
 #if CONFIG_USBIP_WIFI_STA
     add_feature(features, "wifi_config", 1);
+#endif
+#if CONFIG_USBIP_VIRTUAL_LOGIC_ANALYZER
+    virtual_perfetto_logic_describe(features);
 #endif
     add_feature(features, "debug_ctrl", 1);
     return result(200, j);
