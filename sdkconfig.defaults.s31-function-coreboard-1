@@ -11,7 +11,8 @@ CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
 
 # Virtual logic analyser (esp-perfetto-logic, USB/IP CAFE:4001, SUMP) on the
 # S31's PARLIO RX unit.  Channels D0-D3 default to J2 header pins
-# IO38/39/40/42 (main/Kconfig.projbuild); GPIO10-13, the P4 defaults, are RGMII
+# IO45/46/47/48 (main/Kconfig.projbuild; a host can
+# remap them at run time with SUMP 0x83); GPIO10-13, the P4 defaults, are RGMII
 # TX here.  With the virtual harness on too, the analyser is busid 2-1 and the
 # harness 2-2 (GET /api/capabilities features.logic_analyzer.usbip_busid).
 CONFIG_USBIP_VIRTUAL_LOGIC_ANALYZER=y

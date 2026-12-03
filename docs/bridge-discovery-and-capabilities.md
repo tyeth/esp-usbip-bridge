@@ -81,7 +81,7 @@ No auth needed (same rule as `/api/info`).  Response:
     "ota":            {"version": 1},
     "wifi_config":    {"version": 1},
     "logic_analyzer": {"version": 1, "protocol": "sump", "max_rate_hz": 80000000, "channels": 16,
-                       "default_gpios": [38, 39, 40, 42], "usbip_busid": "2-1", "vid_pid": "cafe:4001"},
+                       "default_gpios": [45, 46, 47, 48], "usbip_busid": "2-1", "vid_pid": "cafe:4001"},
     "debug_ctrl":     {"version": 1}
   }
 }
@@ -106,7 +106,9 @@ The example values are .133's.  Rules:
   `max_rate_hz` is the SUMP divider base, the same number as SUMP metadata key
   0x23: a capture runs at `max_rate_hz / (divider + 1)`.  `channels` is how
   many channels a capture can map (SUMP 0x83 pin map); `default_gpios` are the
-  bridge GPIOs on D0, D1, ... at boot (-1 = unmapped).  The busid is the
+  bridge GPIOs on D0, D1, ... at boot (-1 = unmapped); a host moves any
+  channel to another GPIO with SUMP 0x83 (no rebuild), which holds until the
+  bridge restarts.  The busid is the
   order the virtual devices register in, so read it here rather than assume
   `2-1` (with the virtual harness also built, the harness is `2-2`).
 - `fw.version` is the git describe part of the firmware version and
