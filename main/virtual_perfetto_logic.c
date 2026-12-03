@@ -272,7 +272,10 @@ esp_err_t virtual_perfetto_logic_start(void)
         .io = &s_io,
         .capture_defaults = capture_defaults,
         .max_sample_rate_hz = CONFIG_LOGIC_CAPTURE_MAX_SAMPLE_RATE_HZ,
-        .sample_memory_bytes = free_psram,
+        /* SUMP 0x21: the largest capture that comes back whole (no DMA
+           frame end inside it), not free PSRAM, which hosts read as how
+           deep a capture may be. */
+        .sample_memory_bytes = LOGIC_CAPTURE_CLEAN_MAX_BYTES,
         .device_name = "esp-perfetto-logic",
         /* Internal RAM (xTaskCreate): 32 KB, as on the P4, cost the S31
            a third of its free internal DMA memory.  About 2 KB is used. */
@@ -334,6 +337,20 @@ void virtual_perfetto_logic_describe(struct cJSON *features)
     cJSON_AddStringToObject(f, "protocol", "sump");
     cJSON_AddNumberToObject(f, "max_rate_hz", CONFIG_LOGIC_CAPTURE_MAX_SAMPLE_RATE_HZ);
     cJSON_AddNumberToObject(f, "channels", LOGIC_CAPTURE_MAX_CHANNELS);
+    /* The capture ceiling: bytes, and samples at the boot pin map's width
+       (a power of two covering the highest mapped channel; 4 for D0-D3). */
+    unsigned width = 1;
+    int top = -1;
+    for (int i = 0; i < LOGIC_CAPTURE_MAX_CHANNELS; i++) {
+        if (k_default_gpios[i] >= 0) {
+            top = i;
+        }
+    }
+    while ((int)width <= top) {
+        width <<= 1;
+    }
+    cJSON_AddNumberToObject(f, "max_capture_bytes", LOGIC_CAPTURE_CLEAN_MAX_BYTES);
+    cJSON_AddNumberToObject(f, "max_samples", (double)LOGIC_CAPTURE_CLEAN_MAX_BYTES * 8 / width);
     cJSON *pins = cJSON_AddArrayToObject(f, "default_gpios");
     int last = LOGIC_CAPTURE_MAX_CHANNELS - 1;
     while (last > 0 && k_default_gpios[last] < 0) {

@@ -11,6 +11,13 @@ extern "C" {
 
 #define LOGIC_CAPTURE_MAX_CHANNELS 16
 
+/** Room left between the end of the requested data and the DMA frame end. */
+#define LOGIC_CAPTURE_EOF_MARGIN 8192
+/** Largest capture (bytes) whose data never crosses a DMA frame end (one
+    64512-byte frame minus the margin).  Larger captures lose ~4 KB before
+    each 64512-byte boundary on the ESP32-S31. */
+#define LOGIC_CAPTURE_CLEAN_MAX_BYTES (4032 * 16 - LOGIC_CAPTURE_EOF_MARGIN)
+
 typedef struct logic_capture *logic_capture_handle_t;
 
 typedef struct {

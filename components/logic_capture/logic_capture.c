@@ -1,7 +1,12 @@
 // Local copy of adafruit/esp-perfetto-logic components/logic_capture
-// (c367aaa), shadowing the managed component, with a cache invalidate of
-// the capture buffer after the DMA stops (see logic_capture_read()).  Drop it
-// once the fix is upstream and main/idf_component.yml pins a commit with it.
+// (c367aaa) with fixes for the ESP32-S31, not upstream yet:
+// - the DMA frame end (EOF) is kept past the requested data: the S31 never
+//   writes the last ~4 KB before each EOF (found with a 0x55 sentinel fill),
+//   which left stale data (the previous capture, or zeros) at the end of
+//   every capture;
+// - the buffer's cache lines are invalidated after the DMA stops;
+// - reading runs one DMA node past the requested size.
+// Drop it once these are upstream and main/idf_component.yml pins them.
 #include <string.h>
 #include <inttypes.h>
 #include "logic_capture.h"
@@ -86,7 +91,12 @@ esp_err_t logic_capture_init(const logic_capture_config_t *config, logic_capture
     uint32_t alignment = ext_alignment > int_alignment ? ext_alignment : int_alignment;
     if (alignment < 4) alignment = 4;
     capture_size &= ~(alignment - 1);
-    if (eof_len > capture_size) eof_len = capture_size;
+    // Put the frame end (EOF) past the data handed back: on the ESP32-S31 the
+    // DMA never writes the last ~4 KB before each EOF.  A frame is at most
+    // 64512 bytes, so captures up to LOGIC_CAPTURE_CLEAN_MAX_BYTES come back
+    // whole; longer ones have that hole at every 64512-byte boundary.
+    size_t frame = ((capture_size + LOGIC_CAPTURE_EOF_MARGIN + 4031) / 4032) * 4032;
+    if (frame < eof_len) eof_len = frame;
     size_t buf_size = capture_size + eof_len;
     handle->dma_buf = heap_caps_aligned_calloc(alignment, 1, buf_size,
                                                 MALLOC_CAP_DMA | MALLOC_CAP_SPIRAM);
@@ -203,9 +213,10 @@ esp_err_t logic_capture_read(logic_capture_handle_t handle, const uint8_t **data
 
     // Wait until we have enough data. The DMA buffer has one extra chunk of
     // padding beyond capture_size, giving us time to stop before it wraps.
-    // Run one DMA node (<= 4095 bytes) past capture_size: on the ESP32-S31
-    // the last node reported done when the count reached capture_size still
-    // held stale data (the previous capture, or the calloc's zeros).
+    // Run one DMA node (<= 4095 bytes) past capture_size before stopping, so
+    // the node holding the last requested bytes is surely complete.  (The
+    // stale data seen at the end of S31 captures was the EOF hole; see
+    // logic_capture_init().)
     size_t want = handle->capture_size + 4096;
     if (want > handle->dma_buf_size) {
         want = handle->dma_buf_size;
@@ -220,9 +231,8 @@ esp_err_t logic_capture_read(logic_capture_handle_t handle, const uint8_t **data
     logic_capture_stop(handle);
 
     // Drop any cached copy of the buffer before the CPU reads what the DMA
-    // wrote.  Without it the ESP32-S31 handed back stale data (zeros from
-    // the calloc, or the previous capture) for the last DMA node (~4 KB) of
-    // every EOF frame.  Harmless where the buffer is not cached.
+    // wrote (the PARLIO driver only syncs internal memory on some targets).
+    // Harmless where the buffer is not cached.
     if (esp_ptr_external_ram(handle->dma_buf) || esp_ptr_internal(handle->dma_buf)) {
         esp_err_t err = esp_cache_msync(handle->dma_buf, handle->dma_buf_size,
                                         ESP_CACHE_MSYNC_FLAG_DIR_M2C | ESP_CACHE_MSYNC_FLAG_UNALIGNED);

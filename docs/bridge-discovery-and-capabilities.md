@@ -81,6 +81,7 @@ No auth needed (same rule as `/api/info`).  Response:
     "ota":            {"version": 1},
     "wifi_config":    {"version": 1},
     "logic_analyzer": {"version": 1, "available": true, "protocol": "sump", "max_rate_hz": 80000000, "channels": 16,
+                       "max_capture_bytes": 56320, "max_samples": 112640,
                        "default_gpios": [45, 46, 47, 48], "usbip_busid": "2-1", "vid_pid": "cafe:4001"},
     "debug_ctrl":     {"version": 1}
   }
@@ -115,6 +116,11 @@ The example values are .133's.  Rules:
   bridge restarts.  The busid is the
   order the virtual devices register in, so read it here rather than assume
   `2-1` (with the virtual harness also built, the harness is `2-2`).
+  `max_capture_bytes` is the largest capture that comes back whole (also
+  SUMP metadata 0x21); `max_samples` is that in samples at the boot pin
+  map's width (4 bits for D0-D3, so 2 samples a byte; 8 or 16 channels
+  halve or quarter it).  Larger captures run, but on the ESP32-S31 lose
+  ~4 KB before every 64512-byte DMA frame end.
 - `fw.version` is the git describe part of the firmware version and
   `fw.build_time` the rest (`/api/info` `version` carries both); `board.profile`
   is the `scripts/build-board.sh` profile, `null` for none.
