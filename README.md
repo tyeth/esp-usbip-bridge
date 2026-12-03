@@ -266,7 +266,11 @@ Besides USB/IP, the bridge serves a controller API on port 80 for people
 **Bus IDs are Linux style port paths** (`1-1.3` = port 3 of the hub on the
 root port), so a device keeps its busid when it re-enumerates, and
 `usbip list -r` / `usbip attach -b` work like against a Linux host.
-Virtual devices are on bus 2.
+Virtual devices are on bus 2: on the ESP32-P4 and ESP32-S31 builds the
+logic analyser ("ESP Perfetto Logic Analyzer", CAFE:4001, SUMP) is `2-1` and
+the test harness `2-2`; builds without the analyser (S3) have the harness on
+`2-1`. `GET /api/capabilities` `features.logic_analyzer` gives the
+analyser's busid, max rate and default pins.
 
 ### Discovery, capabilities and network
 
@@ -278,7 +282,7 @@ from the firmware commit.
 
 | Method | Path | |
 |---|---|---|
-| GET | `/api/capabilities` | `api_version`, firmware (`version`, `build_time`, `idf`, `elf_sha256`, `running_partition`), board (`target`, `profile`, `mac`, `hostname`, `board_id`), network, ports, auth, limits and `features`: each `{"version": n}`, listed only when the build has it (`mux.available` says whether the ADG729 bus answers, with `mux.service`, `chips`, `groups` and `duts`; `reset.modes` and `dut_fs.filesystems` are the lists the handlers accept) |
+| GET | `/api/capabilities` | `api_version`, firmware (`version`, `build_time`, `idf`, `elf_sha256`, `running_partition`), board (`target`, `profile`, `mac`, `hostname`, `board_id`), network, ports, auth, limits and `features`: each `{"version": n}`, listed only when the build has it (`mux.available` says whether the ADG729 bus answers, with `mux.service`, `chips`, `groups` and `duts`; `reset.modes` and `dut_fs.filesystems` are the lists the handlers accept; `logic_analyzer` has `max_rate_hz`, `channels`, `default_gpios`, `usbip_busid`, `vid_pid`) |
 | GET | `/api/info` | identity and firmware version, now with `api_version` |
 | GET | `/api/network` | `transports` and `interfaces`: `eth` and `wifi` with `up`, `ip`, `mac`; Wi-Fi also `ssid`, `rssi`, `configured`, `stored`, `state` (`unconfigured`, `connecting`, `connected`, `retrying`), `attempts`, `last_reason` |
 | PUT | `/api/network/wifi` | `{"ssid", "password"?, "store"?, "wait_ms"?}`: join now, without a reboot. Stored in NVS once the station gets an address, or at once with `"store": true`. Waits up to `wait_ms` (default and max 10000): 200 connected, 202 still connecting. 501 on builds without a Wi-Fi station |
@@ -717,7 +721,7 @@ Add `--header "Authorization: Bearer <token>"` when a token is set.
 
 ### SCPI
 
-The virtual test harness device (USB/IP busid `2-1`, CDC-ACM) also accepts
+The virtual test harness device (USB/IP busid `2-2`, or `2-1` on builds without the logic analyser; CDC-ACM) also accepts
 `HUB:LIST?`, `HUB:PORT:POWer "1-1.3",ON|OFF[,FORCE]`, `HUB:PORT:POWer? "1-1.3"`,
 `HUB:PORT:CYCLe "1-1.3"[,<off_ms>[,FORCE]]`, `USB:DEVices?`, `MUX:SELect "dut"`,
 `MUX:SELect:CHANnel "group",<n>`, `MUX:ISOLate`, `MUX:ACTive?` and

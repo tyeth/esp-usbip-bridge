@@ -11,27 +11,26 @@ dependencies:
     version: ">=1.9.1"
   espressif/cjson:
     version: ">=1.7.17"
-  logic_capture:
-    git: https://github.com/adafruit/esp-perfetto-logic.git
-    path: components/logic_capture
-    version: main
-    rules:
-      - if: "target in [esp32p4]"
+  # esp-perfetto-logic: PARLIO RX capture, so only targets with a PARLIO RX
+  # unit (P4, S31; not S3).  Pinned to the commit the P4 builds have used.
+  # logic_capture and sump_io are local copies in components/ with fixes not
+  # upstream yet (stale cache lines at the end of each DMA frame; captures
+  # over 32 KB truncated).  Back to this repo once they are:
+  # logic_capture:
+  #   git: https://github.com/adafruit/esp-perfetto-logic.git
+  #   path: components/logic_capture
   perfetto_trace:
     git: https://github.com/adafruit/esp-perfetto-logic.git
     path: components/perfetto_trace
-    version: main
+    version: c367aaa3d04960a18a655032b512b94133956db6
     rules:
-      - if: "target in [esp32p4]"
+      - if: "target in [esp32p4, esp32s31]"
   sump:
     git: https://github.com/adafruit/esp-perfetto-logic.git
     path: components/sump
-    version: main
+    version: c367aaa3d04960a18a655032b512b94133956db6
     rules:
-      - if: "target in [esp32p4]"
-  sump_io:
-    git: https://github.com/adafruit/esp-perfetto-logic.git
-    path: components/sump_io
-    version: main
-    rules:
-      - if: "target in [esp32p4]"
+      - if: "target in [esp32p4, esp32s31]"
+  # sump_io:
+  #   git: https://github.com/adafruit/esp-perfetto-logic.git
+  #   path: components/sump_io
