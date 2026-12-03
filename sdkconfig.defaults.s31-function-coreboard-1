@@ -56,6 +56,14 @@ CONFIG_SPIRAM=y
 CONFIG_SPIRAM_MODE_OCT=y
 CONFIG_SPIRAM_SPEED_200M=y
 CONFIG_SPIRAM_IGNORE_NOTFOUND=y
+# malloc() goes to PSRAM first, whatever the size (IDF default: up to 16 KB
+# stays internal).  Internal RAM is mostly DMA-capable and small on the S31;
+# with the default, ordinary allocations (lwIP, cJSON, HTTP, harness) filled
+# it, leaving the drivers that must have internal DMA memory (USB host
+# pipes, PARLIO RX descriptors for the logic analyser) with a few bytes: HCD
+# pipe allocs failed and captures over ~16 KB could not start.  Allocations
+# that need internal or DMA memory ask for it explicitly.
+CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=0
 
 # The PSRAM driver takes the MPLL (400 MHz at the PSRAM speeds above), from
 # which the RGMII TX clock cannot make 125 MHz ("EMAC out frequency cannot be

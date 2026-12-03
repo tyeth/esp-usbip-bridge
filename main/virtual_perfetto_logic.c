@@ -6,6 +6,7 @@
 #include "esp_heap_caps.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/stream_buffer.h"
+#include "freertos/idf_additions.h"
 #include "cJSON.h"
 
 #include "virtual_device.h"
@@ -113,6 +114,11 @@ static sump_io_t s_io;
 static virtual_cdc_ctx_t s_cdc_ctx;
 static virtual_device_t s_vdev;
 static bool s_started;
+/* Boot self-test: one short capture with the default pins, so a build whose
+   capture path can't work says so in /api/capabilities instead of a host
+   seeing SUMP runs that return no data. */
+static esp_err_t s_selftest_err = ESP_ERR_INVALID_STATE;
+static const char *s_selftest_stage = "not run";
 
 /* Boot-time channel pins, D0-D7 from Kconfig; D8-D15 unmapped. */
 static const int k_default_gpios[LOGIC_CAPTURE_MAX_CHANNELS] = {
@@ -127,12 +133,54 @@ static const int k_default_gpios[LOGIC_CAPTURE_MAX_CHANNELS] = {
     -1, -1, -1, -1, -1, -1, -1, -1,
 };
 
+/* The SUMP stream buffers, in PSRAM where there is any.  sump_io_create()
+   makes them with plain xStreamBufferCreate(), whose storage comes from
+   internal RAM: 32 KB of TX buffer that the S31's internal DMA-capable
+   heap can't spare (PARLIO's descriptors and stash buffers need it at
+   every capture). */
+static StreamBufferHandle_t stream_create(size_t size)
+{
+    StreamBufferHandle_t sb = NULL;
+#if CONFIG_SPIRAM
+    sb = xStreamBufferCreateWithCaps(size, 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+#endif
+    if (sb == NULL) {
+        sb = xStreamBufferCreateWithCaps(size, 1, MALLOC_CAP_DEFAULT);
+    }
+    return sb;
+}
+
+static void io_destroy(sump_io_t *io)
+{
+    if (io->rx) {
+        vStreamBufferDeleteWithCaps(io->rx);
+        io->rx = NULL;
+    }
+    if (io->tx) {
+        vStreamBufferDeleteWithCaps(io->tx);
+        io->tx = NULL;
+    }
+}
+
+static esp_err_t io_create(size_t rx_size, size_t tx_size, sump_io_t *io)
+{
+    /* Trigger level 1: wake the reader as soon as any data arrives (as
+       sump_io_create()). */
+    io->rx = stream_create(rx_size);
+    io->tx = stream_create(tx_size);
+    if (io->rx == NULL || io->tx == NULL) {
+        io_destroy(io);
+        return ESP_ERR_NO_MEM;
+    }
+    return ESP_OK;
+}
+
 esp_err_t virtual_perfetto_logic_start(void)
 {
     /* Create stream-buffer I/O for SUMP. */
-    esp_err_t err = sump_io_create(IO_RX_SIZE, IO_TX_SIZE, &s_io);
+    esp_err_t err = io_create(IO_RX_SIZE, IO_TX_SIZE, &s_io);
     if (err != ESP_OK) {
-        ESP_LOGE(TAG, "sump_io_create failed: %s", esp_err_to_name(err));
+        ESP_LOGE(TAG, "stream buffers: %s", esp_err_to_name(err));
         return err;
     }
 
@@ -201,7 +249,7 @@ esp_err_t virtual_perfetto_logic_start(void)
     err = virtual_device_register(&s_vdev);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "virtual_device_register failed: %s", esp_err_to_name(err));
-        sump_io_destroy(&s_io);
+        io_destroy(&s_io);
         return err;
     }
 
@@ -226,8 +274,35 @@ esp_err_t virtual_perfetto_logic_start(void)
         .max_sample_rate_hz = CONFIG_LOGIC_CAPTURE_MAX_SAMPLE_RATE_HZ,
         .sample_memory_bytes = free_psram,
         .device_name = "esp-perfetto-logic",
-        .task_stack_size = 32768,
+        /* Internal RAM (xTaskCreate): 32 KB, as on the P4, cost the S31
+           a third of its free internal DMA memory.  About 2 KB is used. */
+        .task_stack_size = 8192,
     };
+
+    /* Self-test before SUMP owns the capture unit: 16 KB at the default
+       rate (32 ms for 4 channels), read back, stopped and freed. */
+    {
+        logic_capture_handle_t cap = NULL;
+        s_selftest_stage = "init";
+        s_selftest_err = logic_capture_init(&capture_defaults, &cap);
+        if (s_selftest_err == ESP_OK) {
+            s_selftest_stage = "start";
+            s_selftest_err = logic_capture_start(cap);
+        }
+        if (s_selftest_err == ESP_OK) {
+            const uint8_t *data;
+            size_t size;
+            s_selftest_stage = "read";
+            s_selftest_err = logic_capture_read(cap, &data, &size, 1000);
+        }
+        if (cap) {
+            logic_capture_deinit(cap);
+        }
+        if (s_selftest_err == ESP_OK) {
+            s_selftest_stage = "ok";
+        }
+        ESP_LOGI(TAG, "capture self-test: %s (%s)", s_selftest_stage, esp_err_to_name(s_selftest_err));
+    }
 
     sump_handle_t sump;
     err = sump_init(&sump_cfg, &sump);
@@ -248,6 +323,14 @@ void virtual_perfetto_logic_describe(struct cJSON *features)
     }
     cJSON *f = cJSON_AddObjectToObject(features, "logic_analyzer");
     cJSON_AddNumberToObject(f, "version", 1);
+    /* available: the boot self-test captured data; else error names the
+       stage that failed and its esp_err. */
+    cJSON_AddBoolToObject(f, "available", s_selftest_err == ESP_OK);
+    if (s_selftest_err != ESP_OK) {
+        char why[64];
+        snprintf(why, sizeof(why), "%s: %s", s_selftest_stage, esp_err_to_name(s_selftest_err));
+        cJSON_AddStringToObject(f, "error", why);
+    }
     cJSON_AddStringToObject(f, "protocol", "sump");
     cJSON_AddNumberToObject(f, "max_rate_hz", CONFIG_LOGIC_CAPTURE_MAX_SAMPLE_RATE_HZ);
     cJSON_AddNumberToObject(f, "channels", LOGIC_CAPTURE_MAX_CHANNELS);

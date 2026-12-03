@@ -80,7 +80,7 @@ No auth needed (same rule as `/api/info`).  Response:
     "dut_fs":         {"version": 1, "filesystems": ["fat", "littlefs", "spiffs"]},
     "ota":            {"version": 1},
     "wifi_config":    {"version": 1},
-    "logic_analyzer": {"version": 1, "protocol": "sump", "max_rate_hz": 80000000, "channels": 16,
+    "logic_analyzer": {"version": 1, "available": true, "protocol": "sump", "max_rate_hz": 80000000, "channels": 16,
                        "default_gpios": [45, 46, 47, 48], "usbip_busid": "2-1", "vid_pid": "cafe:4001"},
     "debug_ctrl":     {"version": 1}
   }
@@ -103,6 +103,10 @@ The example values are .133's.  Rules:
   (`CONFIG_USBIP_VIRTUAL_LOGIC_ANALYZER`: ESP32-P4 and ESP32-S31, which have a
   PARLIO RX unit) and it registered.  It is the esp-perfetto-logic SUMP device
   a host attaches with usbip (`usbip_busid`, a CDC-ACM port `vid_pid`).
+  `available` is a boot-time self-test (one short capture on the default
+  pins, before the bridge is under load); when it fails, `error` names the
+  stage and esp_err (`"init: ESP_ERR_NO_MEM"`).  It does not prove later
+  captures will start: they need internal DMA memory at run time.
   `max_rate_hz` is the SUMP divider base, the same number as SUMP metadata key
   0x23: a capture runs at `max_rate_hz / (divider + 1)`.  `channels` is how
   many channels a capture can map (SUMP 0x83 pin map); `default_gpios` are the

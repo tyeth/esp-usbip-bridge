@@ -31,9 +31,8 @@ dependencies:
     version: c367aaa3d04960a18a655032b512b94133956db6
     rules:
       - if: "target in [esp32p4, esp32s31]"
-  sump_io:
-    git: https://github.com/adafruit/esp-perfetto-logic.git
-    path: components/sump_io
-    version: c367aaa3d04960a18a655032b512b94133956db6
-    rules:
-      - if: "target in [esp32p4, esp32s31]"
+  # sump_io is the local copy in components/sump_io (the upstream one drops
+  # all but the first ~32 KB of a capture); back to this repo once fixed:
+  # sump_io:
+  #   git: https://github.com/adafruit/esp-perfetto-logic.git
+  #   path: components/sump_io
