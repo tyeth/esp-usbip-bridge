@@ -146,7 +146,8 @@ static void pullup_fault_locked(char *out, size_t out_len)
         snprintf(out, out_len,
                  "control bus %s reads low against the internal pull-down at boot (no pull-up, or the line is "
                  "held low); fit about 4.7 kOhm to 3.3 V on SDA and SCL. Scan and switch writes are not reliable "
-                 "without them. A later scan that finds devices clears this",
+                 "without them. One line low means the board is there but mis-wired, so a scan does not "
+                 "clear this; fix the wiring and reboot",
                  s_mux.pull_sda == PULLUP_MISSING ? "SDA" : "SCL");
     } else if (s_mux.last_probe_acks >= MUX_PHANTOM_ACK_MIN) {
         snprintf(out, out_len,
@@ -622,8 +623,8 @@ static void add_pullups_locked(cJSON *root)
     cJSON *p = cJSON_AddObjectToObject(root, "pullups");
     cJSON_AddStringToObject(p, "sda", pullup_str(s_mux.pull_sda));
     cJSON_AddStringToObject(p, "scl", pullup_str(s_mux.pull_scl));
-    /* "boot": sda/scl are the boot line check; "scan": the boot check said
-       missing but a later clean scan overrode it. */
+    /* "boot": sda/scl are the boot line check; "scan": the boot check read
+       both lines low but a later clean scan overrode it. */
     cJSON_AddStringToObject(p, "source", s_mux.pull_cleared_by_scan ? "scan" : "boot");
     if (s_mux.last_probe_acks >= 0) {
         cJSON_AddNumberToObject(p, "probe_acks", s_mux.last_probe_acks);
@@ -747,20 +748,18 @@ cJSON *analog_mux_probe(void)
     }
     s_mux.last_probe_acks = acks;
     /* The boot line check is a snapshot: a mux board that was unplugged or
-       unpowered at boot reads low on both lines.  A scan where real devices
+       unpowered at boot reads low on BOTH lines.  A scan where real devices
        ACK (some, but fewer than the phantom threshold) needs working
-       pull-ups, so it overrides a boot "missing".  No ACKs at all proves
+       pull-ups, so it overrides that boot verdict.  A single low line is a
+       board that was there and mis-wired; the internal pull-up can still let
+       a scan through, so that verdict is kept.  No ACKs at all proves
        nothing and leaves the boot verdict alone. */
     if (acks > 0 && acks < MUX_PHANTOM_ACK_MIN &&
-        (s_mux.pull_sda == PULLUP_MISSING || s_mux.pull_scl == PULLUP_MISSING)) {
-        ESP_LOGI(TAG, "Control bus scan found %d device(s): clearing the boot pull-up verdict (SDA %s, SCL %s)",
-                 acks, pullup_str(s_mux.pull_sda), pullup_str(s_mux.pull_scl));
-        if (s_mux.pull_sda == PULLUP_MISSING) {
-            s_mux.pull_sda = PULLUP_OK;
-        }
-        if (s_mux.pull_scl == PULLUP_MISSING) {
-            s_mux.pull_scl = PULLUP_OK;
-        }
+        s_mux.pull_sda == PULLUP_MISSING && s_mux.pull_scl == PULLUP_MISSING) {
+        ESP_LOGI(TAG, "Control bus scan found %d device(s): clearing the boot verdict (SDA and SCL read low at boot)",
+                 acks);
+        s_mux.pull_sda = PULLUP_OK;
+        s_mux.pull_scl = PULLUP_OK;
         s_mux.pull_cleared_by_scan = true;
     }
     cJSON *groups = cJSON_AddArrayToObject(root, "groups");

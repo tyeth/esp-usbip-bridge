@@ -388,12 +388,14 @@ bridge checks for them:
 - `GET /api/probe` answers **503** with an `error` naming the missing line when
   the boot check failed, or when 40 or more of the 112 addresses ACK (phantom
   ACKs). The body still carries `scan`, `groups` and `pullups`.
-- The boot check is a snapshot. A scan in which some devices ACK (1 to 39 of
-  the 112 addresses) needs working pull-ups, so it clears a boot `missing`:
-  that `/api/probe` and later ones answer 200 and `pullups.source` becomes
-  `scan`. A mux board connected or powered after boot therefore needs one
-  `GET /api/probe`, not a reboot. A scan with no ACKs leaves the boot verdict
-  alone.
+- The boot check is a snapshot. When both lines read low at boot (no board,
+  or an unpowered one), a scan in which some devices ACK (1 to 39 of the 112
+  addresses) shows working pull-ups and clears the boot verdict: that
+  `/api/probe` and later ones answer 200 and `pullups.source` becomes `scan`.
+  A mux board connected or powered after boot therefore needs one
+  `GET /api/probe`, not a reboot. A scan with no ACKs leaves the verdict
+  alone. A single low line (board present, mis-wired) is not cleared by a
+  scan; fix the wiring and reboot.
 - `GET /api/status` (and `MUX:STATus?`) include `pullups`: `{"sda", "scl"}`
   (`ok`, `missing`, `unchecked`), `source` (`boot` or `scan`), `probe_acks`
   (last scan, or null), `ok` and `error`. `GET /api/capabilities` has

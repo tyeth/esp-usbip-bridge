@@ -1942,7 +1942,7 @@ static const api_route_doc_t k_routes[] = {
     { "POST", "/api/groups/{group}/channel",        true,  "Manually open/close one route (marks the mux manual)", "{\"channel\":int,\"closed\":bool}" },
     { "GET",  "/api/topology",                      false, "Mux topology", NULL },
     { "PUT",  "/api/topology",                      true,  "Validate, apply and save a mux topology (POST also accepted)", "{\"groups\":[...],\"duts\":[...]}" },
-    { "GET",  "/api/probe",                         false, "Scan the mux control bus; 503 with error when its pull-ups are missing (boot line check or phantom ACKs). A scan where 1-39 addresses ACK clears a boot verdict", NULL },
+    { "GET",  "/api/probe",                         false, "Scan the mux control bus; 503 with error when its pull-ups are missing (boot line check or phantom ACKs). A scan where 1-39 addresses ACK clears a boot both-lines-low verdict", NULL },
     { "GET",  "/api/auth",                          false, "Whether a token is required for mutating requests", NULL },
     { "POST", "/api/auth/token",                    true,  "Set the API token (empty string clears it)", "{\"token\":str}" },
     { "POST", "/api/reboot",                        true,  "Restart the bridge", NULL },
