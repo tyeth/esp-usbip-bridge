@@ -22,6 +22,7 @@
 
 #include "driver/gpio.h"
 #include "esp_private/esp_gpio_reserve.h"
+#include "soc/io_mux_reg.h"
 #include "soc/uart_pins.h"
 
 #include "board_pins.h"
@@ -419,7 +420,7 @@ static const char *expander_pull_state(const char *exp)
 
 /* GPIOs the bridge firmware itself drives (Ethernet, console UART, strand-mux
    control bus, NeoPixel, USB power switches, logic-analyser inputs, ESP-Hosted
-   SDIO).  These are left out of the GPIO Pins tab: init_dut_pin_directions()
+   SDIO, internal USB PHY pads).  These are left out of the GPIO Pins tab: init_dut_pin_directions()
    reconfigures every listed native pin as an input at boot, which would cut
    the network or the console.  Symbols that a profile does not define are
    skipped. */
@@ -508,6 +509,18 @@ static uint64_t bridge_owned_gpio_mask(void)
 #endif
 #if defined(CONFIG_ESP_HOSTED_SDIO_GPIO_RESET_SLAVE)
     mask_add(&m, CONFIG_ESP_HOSTED_SDIO_GPIO_RESET_SLAVE);
+#endif
+    /* Internal USB PHY pads (ESP32-P4: GPIO24/25 USB-Serial/JTAG, GPIO26/27
+       OTG FS).  Reconfiguring one as a GPIO clears the PHY's usb_pad_enable
+       (gpio_ll_func_sel), which would cut the USB-Serial/JTAG console and
+       JTAG even where it is only the secondary console. */
+#if defined(USB_INT_PHY0_DM_GPIO_NUM)
+    mask_add(&m, USB_INT_PHY0_DM_GPIO_NUM);
+    mask_add(&m, USB_INT_PHY0_DP_GPIO_NUM);
+#endif
+#if defined(USB_INT_PHY1_DM_GPIO_NUM)
+    mask_add(&m, USB_INT_PHY1_DM_GPIO_NUM);
+    mask_add(&m, USB_INT_PHY1_DP_GPIO_NUM);
 #endif
     return m;
 }

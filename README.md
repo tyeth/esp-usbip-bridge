@@ -376,7 +376,8 @@ esp-harness (`board_pins.c`):
   other labels of the same GPIO are accepted in the URL. GPIOs the bridge
   itself uses are left out: Ethernet (MDC/MDIO/PHY reset, RMII/RGMII, and any
   pin labelled `ETH_*`, such as the S31 PHY interrupt on GPIO4), the console
-  UART, the strand-mux control bus, the NeoPixel, the S3 USB power switches,
+  UART, the internal USB PHY pads (ESP32-P4 GPIO24-27: USB-Serial/JTAG and OTG
+  FS), the strand-mux control bus, the NeoPixel, the S3 USB power switches,
   logic-analyser inputs, ESP-Hosted SDIO, and pins ESP-IDF reserves (flash,
   PSRAM). The boot log lists each one left out. On the S31 coreboard that is
   the J2 header minus TX/RX (console), IO2/IO3 (mux bus), IO4 (`ETH_INT`) and
