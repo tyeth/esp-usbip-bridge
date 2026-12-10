@@ -375,8 +375,23 @@ with the same API, so its existing clients (including the HIL controller's
 groups. The topology is stored in NVS. The control bus pins are
 `CONFIG_USBIP_MUX_I2C_SDA_GPIO`/`SCL_GPIO` (GPIO2/GPIO3 on the
 ESP32-S31-Function-CoreBoard-1, unset elsewhere). The bus needs external pull-ups
-(about 4.7 kOhm); with only the internal ones `/api/probe` reports phantom
-devices.
+(about 4.7 kOhm to 3.3 V on SDA and SCL); with only the internal ones every
+other address ACKs (phantom devices) and switch writes cannot be trusted. The
+bridge checks for them:
+
+- At boot, before the I2C driver takes the pins, it reads each line with only
+  the internal pull-down enabled. An external pull-up holds it high; a line
+  that reads low has none (or is held low). The boot log says which, at ERROR.
+- `GET /api/probe` answers **503** with an `error` naming the missing line when
+  the boot check failed, or when 40 or more of the 112 addresses ACK (phantom
+  ACKs). The body still carries `scan`, `groups` and `pullups`.
+- `GET /api/status` (and `MUX:STATus?`) include `pullups`: `{"sda", "scl"}`
+  (`ok`, `missing`, `unchecked`), `probe_acks` (last scan, or null), `ok` and
+  `error`. `GET /api/capabilities` has `features.mux.pullups` (`ok`, `missing`,
+  `unchecked`).
+- Selecting and isolating are not blocked, and `mux.available` and the
+  `_i2c-strand._tcp` advertisement are unchanged; clients that care should
+  check `pullups.ok`.
 
 ### Device rescue (interrogate, serial lines, reset, console peek)
 

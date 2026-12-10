@@ -1845,7 +1845,9 @@ static api_result_t core_mux_probe(void)
     if (j == NULL) {
         return mux_fail(400, "no control bus available");
     }
-    return result(200, j);
+    /* Missing pull-ups make the scan meaningless (phantom ACKs): answer 503
+       with the reason, keeping the scan and pull-up details in the body. */
+    return result(cJSON_HasObjectItem(j, "error") ? 503 : 200, j);
 }
 
 /* ===========================================================================
@@ -1940,7 +1942,7 @@ static const api_route_doc_t k_routes[] = {
     { "POST", "/api/groups/{group}/channel",        true,  "Manually open/close one route (marks the mux manual)", "{\"channel\":int,\"closed\":bool}" },
     { "GET",  "/api/topology",                      false, "Mux topology", NULL },
     { "PUT",  "/api/topology",                      true,  "Validate, apply and save a mux topology (POST also accepted)", "{\"groups\":[...],\"duts\":[...]}" },
-    { "GET",  "/api/probe",                         false, "Scan the mux control bus", NULL },
+    { "GET",  "/api/probe",                         false, "Scan the mux control bus; 503 with error when its pull-ups are missing (boot line check or phantom ACKs)", NULL },
     { "GET",  "/api/auth",                          false, "Whether a token is required for mutating requests", NULL },
     { "POST", "/api/auth/token",                    true,  "Set the API token (empty string clears it)", "{\"token\":str}" },
     { "POST", "/api/reboot",                        true,  "Restart the bridge", NULL },
@@ -2530,6 +2532,7 @@ static api_result_t core_capabilities(void)
     {
         cJSON *mux = add_feature(features, "mux", 1);
         cJSON_AddBoolToObject(mux, "available", analog_mux_bus_ok());
+        cJSON_AddStringToObject(mux, "pullups", analog_mux_pullups());
         int groups = 0, duts = 0;
         const char *chips = "none";
         analog_mux_summary(&groups, &duts, &chips);

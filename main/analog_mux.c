@@ -9,7 +9,9 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 
+#include "driver/gpio.h"
 #include "driver/i2c_master.h"
+#include "esp_rom_sys.h"
 #include "esp_log.h"
 #include "nvs.h"
 #include "sdkconfig.h"
@@ -21,6 +23,12 @@ static const char *TAG = "analog_mux";
 #define MUX_NAME_LEN        32
 #define MUX_MAX_I2C_DEVS    (MUX_MAX_GROUPS * 2)
 #define MUX_I2C_TIMEOUT_MS  50
+
+/* A probe where at least this many of the 112 addresses 0x08-0x77 ACK is
+   treated as phantom ACKs from a bus without working pull-ups (with only the
+   S31's internal pull-ups every even address from 0x0d to 0x76 ACKs).  A
+   real control bus holds a handful of switch chips. */
+#define MUX_PHANTOM_ACK_MIN 40
 
 #define MUX_NVS_NAMESPACE   "mux"
 #define MUX_NVS_KEY         "topology"
@@ -49,6 +57,12 @@ typedef struct {
     uint8_t channel;
 } mux_dut_t;
 
+typedef enum {
+    PULLUP_UNCHECKED = 0,   /* no control bus pins, or the check could not run */
+    PULLUP_OK,              /* line reads high against the internal pull-down */
+    PULLUP_MISSING,         /* line reads low: no external pull-up (or held low) */
+} pullup_state_t;
+
 typedef struct {
     mux_group_t groups[MUX_MAX_GROUPS];
     size_t n_groups;
@@ -68,7 +82,10 @@ static struct {
         i2c_master_dev_handle_t dev;
     } devs[MUX_MAX_I2C_DEVS];
     size_t n_devs;
-} s_mux;
+    pullup_state_t pull_sda;
+    pullup_state_t pull_scl;
+    int last_probe_acks;    /* -1 until the first /api/probe */
+} s_mux = { .last_probe_acks = -1 };
 
 static void set_err(char *err, size_t err_len, const char *fmt, ...)
 {
@@ -85,9 +102,68 @@ static void set_err(char *err, size_t err_len, const char *fmt, ...)
  *  Control bus
  * ------------------------------------------------------------------------- */
 
+static const char *pullup_str(pullup_state_t st)
+{
+    return st == PULLUP_OK ? "ok" : st == PULLUP_MISSING ? "missing" : "unchecked";
+}
+
+#if CONFIG_USBIP_MUX_I2C_SDA_GPIO >= 0 && CONFIG_USBIP_MUX_I2C_SCL_GPIO >= 0
+/* Pull-up check, run once before the I2C driver takes the pins: enable only
+   the internal pull-down (~45 kOhm) and read the line.  An external pull-up
+   (about 4.7 kOhm) holds it high (~3 V); with none, the pull-down takes it low
+   within microseconds.  The internal pull-ups the driver enables later are
+   too weak for the bus, which is what produces phantom ACKs. */
+static pullup_state_t line_pullup(int gpio)
+{
+    gpio_config_t cfg = {
+        .pin_bit_mask = 1ULL << gpio,
+        .mode = GPIO_MODE_INPUT,
+        .pull_up_en = GPIO_PULLUP_DISABLE,
+        .pull_down_en = GPIO_PULLDOWN_ENABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    if (gpio_config(&cfg) != ESP_OK) {
+        return PULLUP_UNCHECKED;
+    }
+    esp_rom_delay_us(200);
+    int level = gpio_get_level(gpio);
+    gpio_pulldown_dis(gpio);
+    return level ? PULLUP_OK : PULLUP_MISSING;
+}
+#endif
+
+/* "" when the pull-ups look fine (or were not checked), else the reason. */
+static void pullup_fault_locked(char *out, size_t out_len)
+{
+    out[0] = '\0';
+    if (s_mux.pull_sda == PULLUP_MISSING || s_mux.pull_scl == PULLUP_MISSING) {
+        const char *which = (s_mux.pull_sda == PULLUP_MISSING && s_mux.pull_scl == PULLUP_MISSING) ? "SDA and SCL"
+                          : (s_mux.pull_sda == PULLUP_MISSING) ? "SDA" : "SCL";
+        snprintf(out, out_len,
+                 "control bus has no pull-up on %s (reads low against the internal pull-down at boot); "
+                 "fit about 4.7 kOhm to 3.3 V on SDA and SCL. Scan and switch writes are not reliable without them",
+                 which);
+    } else if (s_mux.last_probe_acks >= MUX_PHANTOM_ACK_MIN) {
+        snprintf(out, out_len,
+                 "%d of 112 addresses ACK: phantom ACKs, the control bus pull-ups are missing or too weak; "
+                 "fit about 4.7 kOhm to 3.3 V on SDA and SCL",
+                 s_mux.last_probe_acks);
+    }
+}
+
 static void bus_init(void)
 {
 #if CONFIG_USBIP_MUX_I2C_SDA_GPIO >= 0 && CONFIG_USBIP_MUX_I2C_SCL_GPIO >= 0
+    s_mux.pull_scl = line_pullup(CONFIG_USBIP_MUX_I2C_SCL_GPIO);
+    s_mux.pull_sda = line_pullup(CONFIG_USBIP_MUX_I2C_SDA_GPIO);
+    if (s_mux.pull_sda == PULLUP_MISSING || s_mux.pull_scl == PULLUP_MISSING) {
+        char why[256];
+        pullup_fault_locked(why, sizeof(why));
+        ESP_LOGE(TAG, "%s", why);
+    } else {
+        ESP_LOGI(TAG, "Control bus pull-ups: SDA %s, SCL %s",
+                 pullup_str(s_mux.pull_sda), pullup_str(s_mux.pull_scl));
+    }
     i2c_master_bus_config_t cfg = {
         .i2c_port = -1,
         .sda_io_num = CONFIG_USBIP_MUX_I2C_SDA_GPIO,
@@ -528,12 +604,45 @@ static cJSON *duts_json_locked(void)
     return arr;
 }
 
+/* "pullups": {"sda", "scl", "probe_acks", "ok", "error"?} */
+static void add_pullups_locked(cJSON *root)
+{
+    cJSON *p = cJSON_AddObjectToObject(root, "pullups");
+    cJSON_AddStringToObject(p, "sda", pullup_str(s_mux.pull_sda));
+    cJSON_AddStringToObject(p, "scl", pullup_str(s_mux.pull_scl));
+    if (s_mux.last_probe_acks >= 0) {
+        cJSON_AddNumberToObject(p, "probe_acks", s_mux.last_probe_acks);
+    } else {
+        cJSON_AddNullToObject(p, "probe_acks");
+    }
+    char why[256];
+    pullup_fault_locked(why, sizeof(why));
+    cJSON_AddBoolToObject(p, "ok", why[0] == '\0');
+    if (why[0] != '\0') {
+        cJSON_AddStringToObject(p, "error", why);
+    }
+}
+
+const char *analog_mux_pullups(void)
+{
+    if (s_mux.lock == NULL) {
+        return "unchecked";
+    }
+    xSemaphoreTake(s_mux.lock, portMAX_DELAY);
+    char why[256];
+    pullup_fault_locked(why, sizeof(why));
+    const bool checked = s_mux.pull_sda != PULLUP_UNCHECKED && s_mux.pull_scl != PULLUP_UNCHECKED;
+    xSemaphoreGive(s_mux.lock);
+    return why[0] != '\0' ? "missing" : checked ? "ok" : "unchecked";
+}
+
 cJSON *analog_mux_describe(void)
 {
     xSemaphoreTake(s_mux.lock, portMAX_DELAY);
     cJSON *root = cJSON_CreateObject();
     add_active(root);
     cJSON_AddBoolToObject(root, "manual", s_mux.manual);
+    add_pullups_locked(root);
     cJSON_AddItemToObject(root, "duts", duts_json_locked());
 
     uint8_t order[MUX_MAX_GROUPS];
@@ -609,6 +718,7 @@ cJSON *analog_mux_probe(void)
     }
     xSemaphoreTake(s_mux.lock, portMAX_DELAY);
     bool present[128] = {0};
+    int acks = 0;
     cJSON *root = cJSON_CreateObject();
     cJSON *scan = cJSON_AddArrayToObject(root, "scan");
     for (uint8_t a = 0x08; a < 0x78; a++) {
@@ -617,8 +727,10 @@ cJSON *analog_mux_probe(void)
             snprintf(hex, sizeof(hex), "0x%02x", a);
             cJSON_AddItemToArray(scan, cJSON_CreateString(hex));
             present[a] = true;
+            acks++;
         }
     }
+    s_mux.last_probe_acks = acks;
     cJSON *groups = cJSON_AddArrayToObject(root, "groups");
     for (size_t i = 0; i < s_mux.map.n_groups; i++) {
         const mux_group_t *g = &s_mux.map.groups[i];
@@ -634,6 +746,12 @@ cJSON *analog_mux_probe(void)
         }
         cJSON_AddBoolToObject(o, "present", all);
         cJSON_AddItemToArray(groups, o);
+    }
+    add_pullups_locked(root);
+    char why[256];
+    pullup_fault_locked(why, sizeof(why));
+    if (why[0] != '\0') {
+        cJSON_AddStringToObject(root, "error", why);
     }
     xSemaphoreGive(s_mux.lock);
     return root;
