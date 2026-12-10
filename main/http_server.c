@@ -21,6 +21,9 @@
 #include "sdkconfig.h"
 
 #include "driver/gpio.h"
+#include "esp_private/esp_gpio_reserve.h"
+#include "soc/io_mux_reg.h"
+#include "soc/uart_pins.h"
 
 #include "board_pins.h"
 #include "blob_store.h"
@@ -415,15 +418,158 @@ static const char *expander_pull_state(const char *exp)
  *  Pin table construction
  * ───────────────────────────────────────────── */
 
+/* GPIOs the bridge firmware itself drives (Ethernet, console UART, strand-mux
+   control bus, NeoPixel, USB power switches, logic-analyser inputs, ESP-Hosted
+   SDIO, internal USB PHY pads).  These are left out of the GPIO Pins tab: init_dut_pin_directions()
+   reconfigures every listed native pin as an input at boot, which would cut
+   the network or the console.  Symbols that a profile does not define are
+   skipped. */
+static void mask_add(uint64_t *mask, int gpio)
+{
+    if (gpio >= 0 && gpio < 64) *mask |= 1ULL << gpio;
+}
+
+static uint64_t bridge_owned_gpio_mask(void)
+{
+    uint64_t m = 0;
+#if CONFIG_USBIP_TRANSPORT_ETHERNET
+#if defined(CONFIG_USBIP_ETH_MDC_GPIO)
+    mask_add(&m, CONFIG_USBIP_ETH_MDC_GPIO);
+#endif
+#if defined(CONFIG_USBIP_ETH_MDIO_GPIO)
+    mask_add(&m, CONFIG_USBIP_ETH_MDIO_GPIO);
+#endif
+#if defined(CONFIG_USBIP_ETH_PHY_RST_GPIO)
+    mask_add(&m, CONFIG_USBIP_ETH_PHY_RST_GPIO);
+#endif
+#if defined(CONFIG_USBIP_ETH_INTERFACE_RGMII)
+    mask_add(&m, CONFIG_USBIP_ETH_RGMII_TX_CLK_GPIO);
+    mask_add(&m, CONFIG_USBIP_ETH_RGMII_RX_CLK_GPIO);
+    mask_add(&m, CONFIG_USBIP_ETH_RGMII_PHY_REF_CLK_GPIO);
+    mask_add(&m, CONFIG_USBIP_ETH_RGMII_TX_CTL_GPIO);
+    mask_add(&m, CONFIG_USBIP_ETH_RGMII_TXD0_GPIO);
+    mask_add(&m, CONFIG_USBIP_ETH_RGMII_TXD1_GPIO);
+    mask_add(&m, CONFIG_USBIP_ETH_RGMII_TXD2_GPIO);
+    mask_add(&m, CONFIG_USBIP_ETH_RGMII_TXD3_GPIO);
+    mask_add(&m, CONFIG_USBIP_ETH_RGMII_RX_CTL_GPIO);
+    mask_add(&m, CONFIG_USBIP_ETH_RGMII_RXD0_GPIO);
+    mask_add(&m, CONFIG_USBIP_ETH_RGMII_RXD1_GPIO);
+    mask_add(&m, CONFIG_USBIP_ETH_RGMII_RXD2_GPIO);
+    mask_add(&m, CONFIG_USBIP_ETH_RGMII_RXD3_GPIO);
+#elif defined(CONFIG_USBIP_ETH_RMII_CLK_GPIO)
+    mask_add(&m, CONFIG_USBIP_ETH_RMII_CLK_GPIO);
+    mask_add(&m, CONFIG_USBIP_ETH_RMII_TX_EN_GPIO);
+    mask_add(&m, CONFIG_USBIP_ETH_RMII_TXD0_GPIO);
+    mask_add(&m, CONFIG_USBIP_ETH_RMII_TXD1_GPIO);
+    mask_add(&m, CONFIG_USBIP_ETH_RMII_CRS_DV_GPIO);
+    mask_add(&m, CONFIG_USBIP_ETH_RMII_RXD0_GPIO);
+    mask_add(&m, CONFIG_USBIP_ETH_RMII_RXD1_GPIO);
+#endif
+#endif /* Ethernet transport */
+#if CONFIG_ESP_CONSOLE_UART
+#if CONFIG_ESP_CONSOLE_UART_CUSTOM
+    mask_add(&m, CONFIG_ESP_CONSOLE_UART_TX_GPIO);
+    mask_add(&m, CONFIG_ESP_CONSOLE_UART_RX_GPIO);
+#else
+    mask_add(&m, U0TXD_GPIO_NUM);
+    mask_add(&m, U0RXD_GPIO_NUM);
+#endif
+#endif
+#if defined(CONFIG_USBIP_MUX_I2C_SDA_GPIO) && defined(CONFIG_USBIP_MUX_I2C_SCL_GPIO)
+    mask_add(&m, CONFIG_USBIP_MUX_I2C_SDA_GPIO);
+    mask_add(&m, CONFIG_USBIP_MUX_I2C_SCL_GPIO);
+#endif
+#if defined(CONFIG_USBIP_NEOPIXEL_GPIO)
+    mask_add(&m, CONFIG_USBIP_NEOPIXEL_GPIO);
+#endif
+#if defined(CONFIG_USBIP_S3_USB_BOOST_EN_GPIO)
+    mask_add(&m, CONFIG_USBIP_S3_USB_BOOST_EN_GPIO);
+    mask_add(&m, CONFIG_USBIP_S3_USB_DEV_VBUS_EN_GPIO);
+    mask_add(&m, CONFIG_USBIP_S3_USB_LIMIT_EN_GPIO);
+    mask_add(&m, CONFIG_USBIP_S3_USB_SEL_GPIO);
+#endif
+#if CONFIG_USBIP_VIRTUAL_LOGIC_ANALYZER
+    mask_add(&m, CONFIG_LOGIC_CAPTURE_GPIO_D0);
+    mask_add(&m, CONFIG_LOGIC_CAPTURE_GPIO_D1);
+    mask_add(&m, CONFIG_LOGIC_CAPTURE_GPIO_D2);
+    mask_add(&m, CONFIG_LOGIC_CAPTURE_GPIO_D3);
+    mask_add(&m, CONFIG_LOGIC_CAPTURE_GPIO_D4);
+    mask_add(&m, CONFIG_LOGIC_CAPTURE_GPIO_D5);
+    mask_add(&m, CONFIG_LOGIC_CAPTURE_GPIO_D6);
+    mask_add(&m, CONFIG_LOGIC_CAPTURE_GPIO_D7);
+    mask_add(&m, CONFIG_LOGIC_CAPTURE_ENABLE_GPIO);
+#endif
+#if defined(CONFIG_ESP_HOSTED_SDIO_PIN_CLK)
+    mask_add(&m, CONFIG_ESP_HOSTED_SDIO_PIN_CLK);
+    mask_add(&m, CONFIG_ESP_HOSTED_SDIO_PIN_CMD);
+    mask_add(&m, CONFIG_ESP_HOSTED_SDIO_PIN_D0);
+    mask_add(&m, CONFIG_ESP_HOSTED_SDIO_PIN_D1);
+    mask_add(&m, CONFIG_ESP_HOSTED_SDIO_PIN_D2);
+    mask_add(&m, CONFIG_ESP_HOSTED_SDIO_PIN_D3);
+#endif
+#if defined(CONFIG_ESP_HOSTED_SDIO_GPIO_RESET_SLAVE)
+    mask_add(&m, CONFIG_ESP_HOSTED_SDIO_GPIO_RESET_SLAVE);
+#endif
+    /* Internal USB PHY pads (ESP32-P4: GPIO24/25 USB-Serial/JTAG, GPIO26/27
+       OTG FS).  Reconfiguring one as a GPIO clears the PHY's usb_pad_enable
+       (gpio_ll_func_sel), which would cut the USB-Serial/JTAG console and
+       JTAG even where it is only the secondary console. */
+#if defined(USB_INT_PHY0_DM_GPIO_NUM)
+    mask_add(&m, USB_INT_PHY0_DM_GPIO_NUM);
+    mask_add(&m, USB_INT_PHY0_DP_GPIO_NUM);
+#endif
+#if defined(USB_INT_PHY1_DM_GPIO_NUM)
+    mask_add(&m, USB_INT_PHY1_DM_GPIO_NUM);
+    mask_add(&m, USB_INT_PHY1_DP_GPIO_NUM);
+#endif
+    return m;
+}
+
+/* Board-table labels that name an Ethernet/PHY signal.  Such a pin is wired
+   to the PHY even when the bridge does not drive it (e.g. the S31 coreboard's
+   ETH_INT on GPIO4, the YT8531's INT_N output), so it is not offered as a
+   DUT pin. */
+static bool label_is_phy_signal(const char *l)
+{
+    return strncasecmp(l, "ETH_", 4) == 0 || strncasecmp(l, "RMII_", 5) == 0
+        || strncasecmp(l, "RGMII_", 6) == 0 || strncasecmp(l, "PHY_", 4) == 0
+        || strcasecmp(l, "MDC") == 0 || strcasecmp(l, "MDIO") == 0;
+}
+
+/* Whether any alias of `gpio` in the board table names a PHY signal. */
+static bool gpio_has_phy_alias(const board_pin_t *pins, size_t count, int gpio)
+{
+    for (size_t i = 0; i < count; i++)
+        if (pins[i].gpio == gpio && label_is_phy_signal(pins[i].label)) return true;
+    return false;
+}
+
+static int dut_pin_index_with_gpio(int gpio)
+{
+    for (int i = 0; i < s_dut_pin_count; i++)
+        if (s_dut_pins[i].gpio == gpio) return i;
+    return -1;
+}
+
+/* The P4HIL board's pin table also lists on-board signals; only its DUT
+   header rows (T2-T20, B1-B20) belong in the tab.  Every other board's table
+   (CircuitPython pins.c style: IO<n> plus function aliases such as I2C_SDA)
+   is listed whole, minus the bridge's own pins. */
+#if CONFIG_USBIP_BOARD_P4HIL_BOARD
+static const bool k_header_rows_only = true;
+#else
+static const bool k_header_rows_only = false;
+#endif
+
 static void collect_dut_pins(void)
 {
     size_t count;
     const board_pin_t *pins = board_get_pins(&count);
     s_dut_pin_count = 0;
 
-    /* Native DUT header pins (T and B) from the board pin table.  Each gets a
-       pull resistor if it appears in k_pull_map. */
-    for (size_t i = 0; i < count && s_dut_pin_count < MAX_DUT_PINS; i++) {
+    /* P4HIL: native DUT header pins (T and B) from the board pin table.  Each
+       gets a pull resistor if it appears in k_pull_map. */
+    for (size_t i = 0; k_header_rows_only && i < count && s_dut_pin_count < MAX_DUT_PINS; i++) {
         const char *l = pins[i].label;
         if ((l[0] == 'T' || l[0] == 'B') && l[1] >= '1' && l[1] <= '9') {
             s_dut_pins[s_dut_pin_count].label    = pins[i].label;
@@ -433,6 +579,41 @@ static void collect_dut_pins(void)
             s_dut_pins[s_dut_pin_count].dir      = 'i';
             s_dut_pin_count++;
         }
+    }
+
+    /* Every other board: one row per GPIO.  The first label in the table
+       names the row (the function name where the table gives one, e.g. BOOT
+       rather than IO61); later aliases of the same GPIO are skipped, and
+       find_pin_by_label() still resolves them.  Pins the bridge owns, PHY
+       signals, and pins ESP-IDF has reserved (flash, PSRAM) are left out. */
+    if (!k_header_rows_only) {
+        const uint64_t owned = bridge_owned_gpio_mask();
+        int skipped = 0;
+        for (size_t i = 0; i < count && s_dut_pin_count < MAX_DUT_PINS; i++) {
+            const int g = pins[i].gpio;
+            if (g < 0 || g >= 64) continue;                       /* power/GND/NC */
+            if (dut_pin_index_with_gpio(g) >= 0) continue;        /* alias */
+            if ((owned & (1ULL << g)) || gpio_has_phy_alias(pins, count, g)
+                || esp_gpio_is_reserved(1ULL << g)) {
+                bool first = true;                                /* count once per GPIO */
+                for (size_t k = 0; k < i; k++)
+                    if (pins[k].gpio == g) { first = false; break; }
+                if (first) {
+                    ESP_LOGI(TAG, "GPIO Pins tab: GPIO%d (%s) is used by the bridge, not listed",
+                             g, pins[i].label);
+                    skipped++;
+                }
+                continue;
+            }
+            s_dut_pins[s_dut_pin_count].label    = pins[i].label;
+            s_dut_pins[s_dut_pin_count].gpio     = (int8_t)g;
+            s_dut_pins[s_dut_pin_count].pull_exp = NULL;
+            s_dut_pins[s_dut_pin_count].desc     = NULL;
+            s_dut_pins[s_dut_pin_count].dir      = 'i';
+            s_dut_pin_count++;
+        }
+        ESP_LOGI(TAG, "GPIO Pins tab: %d pins listed, %d bridge-owned GPIOs left out",
+                 s_dut_pin_count, skipped);
     }
 
     /* Header pins that have a pull but NO native GPIO.  They still need a row
@@ -511,6 +692,17 @@ static pin_entry_t *find_pin_by_label(const char *label)
     for (int i = 0; i < s_dut_pin_count; i++) {
         if (strcasecmp(s_dut_pins[i].label, label) == 0)
             return &s_dut_pins[i];
+    }
+    /* Another board-table alias of a listed GPIO (IO61 for the BOOT row). */
+    if (!k_header_rows_only) {
+        size_t count;
+        const board_pin_t *pins = board_get_pins(&count);
+        for (size_t i = 0; i < count; i++) {
+            if (pins[i].gpio >= 0 && strcasecmp(pins[i].label, label) == 0) {
+                int idx = dut_pin_index_with_gpio(pins[i].gpio);
+                if (idx >= 0) return &s_dut_pins[idx];
+            }
+        }
     }
     /* Pull-resistor expander pins are not rows but are still controllable
        via the pull dropdown; synthesise a transient entry for them so the

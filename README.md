@@ -362,6 +362,31 @@ shortest sensible global value; slow-booting boards that NAK while starting up
 can get a longer per-port or per-hub override (Hubs & Power tab, or
 `POST /api/settings/enum_timeout`).
 
+### GPIO pins
+
+`GET /api/pins`, `GET|POST /api/pins/{name}` (`{"value": 0|1, "direction":
+"in"|"out", "wire": "<DUT net name>"}`) and `POST /api/pins/{name}/toggle`,
+and the web page's GPIO Pins tab. The rows come from the board's pin table in
+esp-harness (`board_pins.c`):
+
+- P4HIL: the DUT header rows (T2-T20, B1-B20) with their expander pull
+  resistors, plus the expander's connector, LED and USB power lines.
+- Every other board: one row per GPIO in the table, named by its first label
+  (the function name where there is one, e.g. `BOOT` rather than `IO61`);
+  other labels of the same GPIO are accepted in the URL. GPIOs the bridge
+  itself uses are left out: Ethernet (MDC/MDIO/PHY reset, RMII/RGMII, and any
+  pin labelled `ETH_*`, such as the S31 PHY interrupt on GPIO4), the console
+  UART, the internal USB PHY pads (ESP32-P4 GPIO24-27: USB-Serial/JTAG and OTG
+  FS), the strand-mux control bus, the NeoPixel, the S3 USB power switches,
+  logic-analyser inputs, ESP-Hosted SDIO, and pins ESP-IDF reserves (flash,
+  PSRAM). The boot log lists each one left out. On the S31 coreboard that is
+  the J2 header minus TX/RX (console), IO2/IO3 (mux bus), IO4 (`ETH_INT`) and
+  IO60 (NeoPixel).
+- Boards whose table is empty (M5Stack PoE P4, ESP32-S3-USB-OTG, Waveshare
+  ESP32-P4-WIFI6, which has no esp-harness board entry) still show no rows.
+
+Every listed pin is set to input at boot.
+
 ### I2C strand mux
 
 A C port of
