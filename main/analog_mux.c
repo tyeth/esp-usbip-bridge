@@ -84,6 +84,7 @@ static struct {
     size_t n_devs;
     pullup_state_t pull_sda;
     pullup_state_t pull_scl;
+    bool pull_cleared_by_scan;  /* a boot "missing" was overridden by a clean scan */
     int last_probe_acks;    /* -1 until the first /api/probe */
 } s_mux = { .last_probe_acks = -1 };
 
@@ -136,13 +137,17 @@ static pullup_state_t line_pullup(int gpio)
 static void pullup_fault_locked(char *out, size_t out_len)
 {
     out[0] = '\0';
-    if (s_mux.pull_sda == PULLUP_MISSING || s_mux.pull_scl == PULLUP_MISSING) {
-        const char *which = (s_mux.pull_sda == PULLUP_MISSING && s_mux.pull_scl == PULLUP_MISSING) ? "SDA and SCL"
-                          : (s_mux.pull_sda == PULLUP_MISSING) ? "SDA" : "SCL";
+    if (s_mux.pull_sda == PULLUP_MISSING && s_mux.pull_scl == PULLUP_MISSING) {
         snprintf(out, out_len,
-                 "control bus has no pull-up on %s (reads low against the internal pull-down at boot); "
-                 "fit about 4.7 kOhm to 3.3 V on SDA and SCL. Scan and switch writes are not reliable without them",
-                 which);
+                 "control bus SDA and SCL both read low against the internal pull-down at boot: no mux board "
+                 "connected (or it was unpowered), or no pull-ups fitted (need about 4.7 kOhm to 3.3 V on each). "
+                 "A later scan that finds devices clears this");
+    } else if (s_mux.pull_sda == PULLUP_MISSING || s_mux.pull_scl == PULLUP_MISSING) {
+        snprintf(out, out_len,
+                 "control bus %s reads low against the internal pull-down at boot (no pull-up, or the line is "
+                 "held low); fit about 4.7 kOhm to 3.3 V on SDA and SCL. Scan and switch writes are not reliable "
+                 "without them. A later scan that finds devices clears this",
+                 s_mux.pull_sda == PULLUP_MISSING ? "SDA" : "SCL");
     } else if (s_mux.last_probe_acks >= MUX_PHANTOM_ACK_MIN) {
         snprintf(out, out_len,
                  "%d of 112 addresses ACK: phantom ACKs, the control bus pull-ups are missing or too weak; "
@@ -156,8 +161,15 @@ static void bus_init(void)
 #if CONFIG_USBIP_MUX_I2C_SDA_GPIO >= 0 && CONFIG_USBIP_MUX_I2C_SCL_GPIO >= 0
     s_mux.pull_scl = line_pullup(CONFIG_USBIP_MUX_I2C_SCL_GPIO);
     s_mux.pull_sda = line_pullup(CONFIG_USBIP_MUX_I2C_SDA_GPIO);
-    if (s_mux.pull_sda == PULLUP_MISSING || s_mux.pull_scl == PULLUP_MISSING) {
-        char why[256];
+    if (s_mux.pull_sda == PULLUP_MISSING && s_mux.pull_scl == PULLUP_MISSING) {
+        /* Both low is what a bridge with no mux board fitted reads (the
+           CoreBoard's GPIO2/3 are the default pins on every S31 build), so
+           one warning, not an error. */
+        ESP_LOGW(TAG, "Control bus SDA and SCL both read low: no mux board connected, or no pull-ups; "
+                      "/api/probe answers 503 until a scan finds devices");
+    } else if (s_mux.pull_sda == PULLUP_MISSING || s_mux.pull_scl == PULLUP_MISSING) {
+        /* One line high and one low: a board is there and is mis-wired. */
+        char why[320];
         pullup_fault_locked(why, sizeof(why));
         ESP_LOGE(TAG, "%s", why);
     } else {
@@ -610,12 +622,15 @@ static void add_pullups_locked(cJSON *root)
     cJSON *p = cJSON_AddObjectToObject(root, "pullups");
     cJSON_AddStringToObject(p, "sda", pullup_str(s_mux.pull_sda));
     cJSON_AddStringToObject(p, "scl", pullup_str(s_mux.pull_scl));
+    /* "boot": sda/scl are the boot line check; "scan": the boot check said
+       missing but a later clean scan overrode it. */
+    cJSON_AddStringToObject(p, "source", s_mux.pull_cleared_by_scan ? "scan" : "boot");
     if (s_mux.last_probe_acks >= 0) {
         cJSON_AddNumberToObject(p, "probe_acks", s_mux.last_probe_acks);
     } else {
         cJSON_AddNullToObject(p, "probe_acks");
     }
-    char why[256];
+    char why[320];
     pullup_fault_locked(why, sizeof(why));
     cJSON_AddBoolToObject(p, "ok", why[0] == '\0');
     if (why[0] != '\0') {
@@ -629,7 +644,7 @@ const char *analog_mux_pullups(void)
         return "unchecked";
     }
     xSemaphoreTake(s_mux.lock, portMAX_DELAY);
-    char why[256];
+    char why[320];
     pullup_fault_locked(why, sizeof(why));
     const bool checked = s_mux.pull_sda != PULLUP_UNCHECKED && s_mux.pull_scl != PULLUP_UNCHECKED;
     xSemaphoreGive(s_mux.lock);
@@ -731,6 +746,23 @@ cJSON *analog_mux_probe(void)
         }
     }
     s_mux.last_probe_acks = acks;
+    /* The boot line check is a snapshot: a mux board that was unplugged or
+       unpowered at boot reads low on both lines.  A scan where real devices
+       ACK (some, but fewer than the phantom threshold) needs working
+       pull-ups, so it overrides a boot "missing".  No ACKs at all proves
+       nothing and leaves the boot verdict alone. */
+    if (acks > 0 && acks < MUX_PHANTOM_ACK_MIN &&
+        (s_mux.pull_sda == PULLUP_MISSING || s_mux.pull_scl == PULLUP_MISSING)) {
+        ESP_LOGI(TAG, "Control bus scan found %d device(s): clearing the boot pull-up verdict (SDA %s, SCL %s)",
+                 acks, pullup_str(s_mux.pull_sda), pullup_str(s_mux.pull_scl));
+        if (s_mux.pull_sda == PULLUP_MISSING) {
+            s_mux.pull_sda = PULLUP_OK;
+        }
+        if (s_mux.pull_scl == PULLUP_MISSING) {
+            s_mux.pull_scl = PULLUP_OK;
+        }
+        s_mux.pull_cleared_by_scan = true;
+    }
     cJSON *groups = cJSON_AddArrayToObject(root, "groups");
     for (size_t i = 0; i < s_mux.map.n_groups; i++) {
         const mux_group_t *g = &s_mux.map.groups[i];
@@ -748,7 +780,7 @@ cJSON *analog_mux_probe(void)
         cJSON_AddItemToArray(groups, o);
     }
     add_pullups_locked(root);
-    char why[256];
+    char why[320];
     pullup_fault_locked(why, sizeof(why));
     if (why[0] != '\0') {
         cJSON_AddStringToObject(root, "error", why);

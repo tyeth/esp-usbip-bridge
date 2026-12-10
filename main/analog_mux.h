@@ -34,8 +34,8 @@ bool analog_mux_bus_ok(void);
 /* Counts of the configured groups and DUTs, and the switch chips they use:
    "adg729", "adg728" (ADG728 pairs), "mixed" or "none" (no groups). */
 void analog_mux_summary(int *groups, int *duts, const char **mux);
-/* {active, manual, pullups:{sda, scl, probe_acks, ok, error?}, duts:[...],
-   groups:[...]} - caller frees with cJSON_Delete. */
+/* {active, manual, pullups:{sda, scl, source, probe_acks, ok, error?},
+   duts:[...], groups:[...]} - caller frees with cJSON_Delete. */
 cJSON *analog_mux_describe(void);
 
 /* Copy of the current topology - caller frees with cJSON_Delete. */
@@ -44,11 +44,15 @@ cJSON *analog_mux_get_topology(void);
 /* {scan:["0x44",...], groups:[{name, addresses, present}], pullups:{...},
    error?} - caller frees.  "error" is set when the control bus pull-ups are
    missing: a line read low against the internal pull-down at boot, or this
-   scan saw phantom ACKs (MUX_PHANTOM_ACK_MIN or more addresses answering). */
+   scan saw phantom ACKs (MUX_PHANTOM_ACK_MIN or more addresses answering).
+   A scan where 1 to MUX_PHANTOM_ACK_MIN-1 addresses ACK clears a boot
+   "missing" (pullups.source becomes "scan"), so a mux board connected after
+   boot does not need a reboot. */
 cJSON *analog_mux_probe(void);
 
-/* Control bus pull-up verdict: "ok", "missing" (boot check failed, or the
-   last probe saw phantom ACKs) or "unchecked" (no control bus pins). */
+/* Control bus pull-up verdict: "ok", "missing" (boot check failed and no
+   clean scan since, or the last probe saw phantom ACKs) or "unchecked" (no
+   control bus pins). */
 const char *analog_mux_pullups(void);
 
 /* Connect `dut` (and only it) to the shared bus, break-before-make. */

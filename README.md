@@ -381,14 +381,23 @@ bridge checks for them:
 
 - At boot, before the I2C driver takes the pins, it reads each line with only
   the internal pull-down enabled. An external pull-up holds it high; a line
-  that reads low has none (or is held low). The boot log says which, at ERROR.
+  that reads low has none (or is held low). If only one line reads low the
+  boot log says which, at ERROR (a board is there but mis-wired). If both read
+  low, which is also what a bridge with no mux board fitted reads, it logs one
+  WARN line.
 - `GET /api/probe` answers **503** with an `error` naming the missing line when
   the boot check failed, or when 40 or more of the 112 addresses ACK (phantom
   ACKs). The body still carries `scan`, `groups` and `pullups`.
+- The boot check is a snapshot. A scan in which some devices ACK (1 to 39 of
+  the 112 addresses) needs working pull-ups, so it clears a boot `missing`:
+  that `/api/probe` and later ones answer 200 and `pullups.source` becomes
+  `scan`. A mux board connected or powered after boot therefore needs one
+  `GET /api/probe`, not a reboot. A scan with no ACKs leaves the boot verdict
+  alone.
 - `GET /api/status` (and `MUX:STATus?`) include `pullups`: `{"sda", "scl"}`
-  (`ok`, `missing`, `unchecked`), `probe_acks` (last scan, or null), `ok` and
-  `error`. `GET /api/capabilities` has `features.mux.pullups` (`ok`, `missing`,
-  `unchecked`).
+  (`ok`, `missing`, `unchecked`), `source` (`boot` or `scan`), `probe_acks`
+  (last scan, or null), `ok` and `error`. `GET /api/capabilities` has
+  `features.mux.pullups` (`ok`, `missing`, `unchecked`).
 - Selecting and isolating are not blocked, and `mux.available` and the
   `_i2c-strand._tcp` advertisement are unchanged; clients that care should
   check `pullups.ok`.
